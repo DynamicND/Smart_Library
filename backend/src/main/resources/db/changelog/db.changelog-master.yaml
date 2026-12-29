@@ -1,0 +1,35 @@
+databaseChangeLog:
+  - changeSet:
+      id: 0001-enable-vector
+      author: smart-library
+      changes:
+        - sql:
+            sql: CREATE EXTENSION IF NOT EXISTS vector
+  - changeSet:
+      id: 0002-library
+      author: smart-library
+      changes:
+        - sqlFile:
+            path: library.sql
+            relativeToChangelogFile: true
+  - changeSet:
+      id: 0003-copy-return-reminder
+      author: smart-library
+      changes:
+        - sqlFile:
+            path: features.sql
+            relativeToChangelogFile: true
+  - changeSet:
+      id: 0004-discovery-index
+      author: smart-library
+      changes:
+        - sqlFile:
+            path: discovery.sql
+            relativeToChangelogFile: true
+  - changeSet:
+      id: 0005-community
+      author: smart-library
+      changes:
+        - sqlFile:
+            path: community.sql
+            relativeToChangelogFile: true

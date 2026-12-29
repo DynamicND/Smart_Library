@@ -1,0 +1,31 @@
+server:
+  port: ${SERVER_PORT:8000}
+  servlet:
+    session:
+      timeout: 30m
+      tracking-modes: cookie
+      cookie:
+        http-only: true
+        same-site: lax
+        secure: ${SESSION_COOKIE_SECURE:false}
+
+spring:
+  application:
+    name: smart-library
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:127.0.0.1}:${DB_PORT:5432}/${POSTGRES_DB:smart_library}?connectTimeout=2&socketTimeout=5
+    username: ${POSTGRES_USER:library}
+    password: ${POSTGRES_PASSWORD:}
+    hikari:
+      connection-timeout: 2500
+  jdbc:
+    template:
+      query-timeout: 2s
+
+springdoc:
+  swagger-ui:
+    path: /docs
+
+library:
+  ai:
+    base-url: ${AI_SERVICE_URL:http://127.0.0.1:8001}

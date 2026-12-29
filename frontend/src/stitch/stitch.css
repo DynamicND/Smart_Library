@@ -1,0 +1,100 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+.material-symbols-outlined {
+  font-variation-settings:
+    "FILL" 0,
+    "wght" 400,
+    "GRAD" 0,
+    "opsz" 24;
+}
+.stitch-bottom-nav a[aria-current="page"] {
+  background: theme(colors.secondary-container);
+  color: theme(colors.on-secondary-container);
+}
+.stitch-bottom-nav a[aria-current="page"] .material-symbols-outlined {
+  font-variation-settings: "FILL" 1;
+}
+
+@layer components {
+  .stitch-dialog :is(p, form) {
+    @apply my-3;
+  }
+  .stitch-dialog form {
+    @apply grid gap-3;
+  }
+  .stitch-dialog :is(input, select, textarea) {
+    @apply mt-1.5 block w-full rounded-lg border-outline-variant bg-surface-container-lowest px-3 py-2 focus:border-primary focus:ring-primary;
+  }
+  .stitch-dialog .primary {
+    @apply mt-2 rounded-lg bg-primary-container px-4 py-2 font-label-md text-label-md text-on-primary hover:bg-primary;
+  }
+  .stitch-dialog .ghost {
+    @apply rounded-lg border border-outline-variant px-3 py-2 font-label-sm text-label-sm hover:bg-surface-container-low;
+  }
+  .stitch-dialog .actions {
+    @apply flex flex-wrap items-center gap-3;
+  }
+  .stitch-dialog a {
+    @apply text-primary underline;
+  }
+  .stitch-dialog button:disabled {
+    @apply opacity-50;
+  }
+}
+
+/* Reader catalog and cover placeholders */
+.reader-catalog h1 {
+  color: #194d3e;
+  letter-spacing: -0.025em;
+}
+.reader-catalog form {
+  border-radius: 1rem;
+  box-shadow: 0 4px 18px rgb(26 66 49 / 5%);
+}
+.reader-catalog article {
+  transition: background-color 160ms, border-color 160ms;
+}
+.reader-catalog article:is(:hover, :focus-within) {
+  background-color: #f0f7f1;
+  border-color: #8cae97;
+}
+.filter-chip {
+  background: #f9e8c5;
+  border-radius: 999px;
+  color: #71430e;
+  font-size: 0.875rem;
+  padding: 0.5rem 0.875rem;
+}
+.cover-fallback {
+  background: linear-gradient(155deg, #cce9da, #eff6de);
+  color: #194d3e;
+  container-type: inline-size;
+  box-shadow: inset 4px 0 rgb(23 73 53 / 12%);
+}
+.cover-title {
+  display: none;
+  overflow-wrap: anywhere;
+}
+@container (min-width: 105px) {
+  .cover-title {
+    display: block;
+    font-weight: 600;
+    padding-inline: 0.5rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reader-catalog article, .stitch-bottom-nav a {
+    transition: none;
+  }
+}
+
+@media (min-width: 640px) {
+  .book-overview {
+    grid-template-rows: auto auto 1fr;
+  }
+}
+.reader-catalog h1 {
+  text-wrap: balance;
+}

@@ -117,3 +117,10 @@ test("Phân trang danh mục sau khi lọc và giữ thứ tự xếp hạng", (
   assert.deepEqual(pageSlice(rows, 2), rows.slice(12,24));
   assert.deepEqual(pageSlice([], 1), []);
 });
+test("Lọc phiếu sắp đến hạn và tách riêng ngày đến hạn", async () => {
+  const { matchesLoanFilter } = await import("../src/library.ts");
+  assert.equal(matchesLoanFilter({due:day(2)}, "Sắp đến hạn"), true);
+  assert.equal(matchesLoanFilter({due:day()}, "Sắp đến hạn"), false);
+  assert.equal(matchesLoanFilter({due:day(-1)}, "Đang mượn"), true);
+  assert.equal(matchesLoanFilter({due:day(1),returned:day()}, "Đang mượn"), false);
+});

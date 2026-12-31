@@ -1,4 +1,5 @@
 """Local, source-grounded selection of complete sentences for the catalog."""
+from collections import Counter
 import logging
 import os
 import re
@@ -56,3 +57,55 @@ def summarize_source(description: str) -> str | None:
         return None
     finally:
         _lock.release()
+
+
+def correct_spelling(text: str) -> str:
+    corrections = {"thíc": "thích", "sáchh": "sách", "đọcc": "đọc",
+                   "ko": "không", "đc": "được", "cảm nhạn": "cảm nhận"}
+
+    def replace(match):
+        original = match.group()
+        fixed = corrections[original.lower()]
+        if original.isupper():
+            return fixed.upper()
+        return fixed.capitalize() if original[0].isupper() else fixed
+
+    text = re.sub(r"\b(?:" + "|".join(corrections) + r")\b", replace, text, flags=re.I)
+    return re.sub(r"[ \t]+([,.!?;:])", r"\1", text)
+
+
+def topic_tags(text: str) -> list[str]:
+    common = set("những được một trong của về và bạn tôi sách cuốn này với cho rất các đọc khi cũng qua sau thích giúp đến nhiều không hơn hiểu thêm đang viết cảm nhận thấy mình câu chuyện".split())
+    phrases = []
+    for segment in re.split(r"[^\w ]+", text.lower()):
+        group = []
+        for word in [*segment.split(), ""]:
+            if word in common or len(word) < 2 or len(word) > 30:
+                if group:
+                    phrases.append("_".join(group))
+                    group = []
+            elif len(group) == 2 or len("_".join([*group, word])) > 30:
+                phrases.append("_".join(group))
+                group = [word]
+            else:
+                group.append(word)
+    return [phrase for phrase, _ in Counter(phrases).most_common(5)]
+
+
+def edit_text(task: str, text: str) -> list[str]:
+    """Use the local model for sentence selection and preserve the author's original draft."""
+    corrected = correct_spelling(text)
+    if task == "SPELLING":
+        return [corrected]
+    compact = " ".join(corrected.split())
+    if task == "EXCERPT":
+        source = summarize_source(compact) or compact
+        if len(source) <= 300:
+            return [source]
+        return [source[:299].rsplit(" ", 1)[0] + "…"]
+    topics = topic_tags(compact)
+    if task == "HASHTAGS":
+        return topics or ["đọcsách"]
+    first = re.split(r"[.!?…]", compact, maxsplit=1)[0].strip()[:150] or compact[:150]
+    subject = topics[0].replace("_", " ") if topics else "cuốn sách này"
+    return list(dict.fromkeys([first, f"Đọc sách để hiểu thêm về {subject}", f"Góc nhìn của tôi về {subject}"]))

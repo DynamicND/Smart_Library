@@ -214,4 +214,100 @@ class CommunityTest extends LibraryFixture {
             .andExpect(status().isBadRequest());
         call(other,get(ROOT+"/posts/"+id)).andExpect(status().isNotFound());
     }
+
+    @Test void reportsArePrivateUniqueAndRequireIndependentStaff() throws Exception {
+        var id=publish();
+        var payload="{\"targetType\":\"post\",\"targetId\":\""+id+"\",\"reason\":\"SPAM\"}";
+        var path=ROOT+"/reports";
+        var report=call(other,post(path).content(payload)).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("OPEN")).andReturn();
+        var key=new com.fasterxml.jackson.databind.ObjectMapper().readTree(report.getResponse().getContentAsByteArray()).get("id").asText();
+        call(other,post(path).content(payload)).andExpect(status().isConflict());
+        call(other,get(ROOT+"/moderation/reports")).andExpect(status().isForbidden());
+        call(STAFF,get(ROOT+"/moderation/reports")).andExpect(jsonPath("$.items[0].entry.id").value(id));
+        call(STAFF,post(ROOT+"/moderation/report/"+key+"/decision")
+            .content("{\"action\":\"DISMISSED\",\"reason\":\"Đã đối chiếu\",\"version\":1}")).andExpect(status().isOk());
+        call(other,get(ROOT+"/posts/"+id)).andExpect(status().isOk());
+        call(other,post(path).content(payload)).andExpect(status().isCreated());
+        call(READER,delete(ROOT+"/posts/"+id).param("version","1")).andExpect(status().isNoContent());
+        call(STAFF,get(ROOT+"/moderation/reports")).andExpect(jsonPath("$.total").value(0));
+    }
+
+    @Test void hidingClosesPendingEditAndRestoresOnlyApprovedText() throws Exception {
+        var id=publish();
+        call(READER,put(ROOT+"/posts/"+id).content(REVIEW.replace("{","{\"version\":1,").replace("Chuyến đi","Bản sửa")))
+            .andExpect(status().isOk());
+        call(READER,post(ROOT+"/posts/"+id+"/submit").content("{\"version\":2}")).andExpect(status().isOk());
+        var path=ROOT+"/moderation/post/"+id+"/decision";
+        call(STAFF,post(path).content("{\"action\":\"HIDE\",\"version\":1,\"reason\":\"Cần kiểm tra\"}")).andExpect(status().isOk());
+        call(other,get(ROOT+"/posts/"+id)).andExpect(status().isNotFound());
+        call(READER,get(ROOT+"/me/posts/"+id)).andExpect(jsonPath("$.body").doesNotExist()).andExpect(jsonPath("$.status").value("HIDDEN"));
+        call(STAFF,get(ROOT+"/moderation/queue")).andExpect(jsonPath("$.total").value(0));
+        call(STAFF,post(path).content("{\"action\":\"RESTORE\",\"version\":1}")).andExpect(status().isOk());
+        call(other,get(ROOT+"/posts/"+id)).andExpect(jsonPath("$.title").value("Chuyến đi của Dế Mèn"));
+        call(STAFF,get(ROOT+"/moderation/post/"+id)).andExpect(jsonPath("$.history[*].action",org.hamcrest.Matchers.contains("RESTORE","HIDE","REJECT","APPROVE")));
+        call(READER,put(ROOT+"/posts/"+id).content(REVIEW.replace("{","{\"version\":1,"))).andExpect(jsonPath("$.version").value(3));
+    }
+
+    @Test void featuredAndCategoryManagementAreStaffOnly() throws Exception {
+        var id=publish();
+        var path=ROOT+"/posts/"+id+"/featured";
+        call(other,put(path).content("{\"enabled\":true}")).andExpect(status().isForbidden());
+        call(STAFF,put(path).content("{\"enabled\":true}")).andExpect(status().isOk());
+        call(other,get(ROOT+"/posts").param("featured","true")).andExpect(jsonPath("$.total").value(1));
+        call(STAFF,post(ROOT+"/categories").content("{\"name\":\" diem  sach \"}")).andExpect(status().isConflict());
+        call(STAFF,put(ROOT+"/categories/reading").content("{\"name\":\"Điểm sách\",\"active\":false}")).andExpect(status().isOk());
+        call(other,get(ROOT+"/posts/"+id)).andExpect(status().isOk());
+        call(other,post(ROOT+"/posts").content(REVIEW)).andExpect(status().isBadRequest());
+    }
+
+    @Test void readingRequiresBothConsentsAndRevocationPurgesHistory() throws Exception {
+        var id=publish();
+        var path=ROOT+"/posts/"+id+"/read";
+        var prefs="{\"alias\":\"Bạn đọc\",\"communityOptIn\":true}";
+        call(other,put(ROOT+"/me/preferences").content(prefs)).andExpect(status().isConflict());
+        library.setPreference(other,true);
+        call(other,put(ROOT+"/me/preferences").content(prefs)).andExpect(status().isOk());
+        for (int i=0;i<2;i++) call(other,put(path)).andExpect(status().isNoContent());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM community_read",Integer.class)).isOne();
+        library.setPreference(other,false);
+        call(other,put(path)).andExpect(status().isNoContent());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM community_read",Integer.class)).isZero();
+        call(other,get(ROOT+"/me/preferences")).andExpect(jsonPath("$.communityOptIn").value(false));
+    }
+
+    @Test void hiddenParentBlocksRepliesAndIndependentHidingSurvivesRestore() throws Exception {
+        var id=publish();
+        String route=ROOT+"/posts/"+id+"/comments";
+        String parent=comment(route,null);
+        approve("comment",parent,1);
+        String reply=comment(route,parent);
+        approve("comment",reply,1);
+        String hide="{\"action\":\"HIDE\",\"version\":1,\"reason\":\"Chờ xác minh\"}";
+        call(STAFF,post(ROOT+"/moderation/comment/"+parent+"/decision").content(hide)).andExpect(status().isOk());
+        call(other,get(ROOT+"/comments/"+reply+"/reveal")).andExpect(status().isNotFound());
+        call(other,get(route)).andExpect(jsonPath("$.total").value(0));
+        call(STAFF,post(ROOT+"/moderation/post/"+id+"/decision").content(hide)).andExpect(status().isOk());
+        call(STAFF,post(ROOT+"/moderation/post/"+id+"/decision").content("{\"action\":\"RESTORE\",\"version\":1}"))
+            .andExpect(status().isOk());
+        call(other,get(route)).andExpect(jsonPath("$.total").value(0));
+        call(other,get(ROOT+"/posts/"+id)).andExpect(jsonPath("$.comments").value(0));
+    }
+
+    @Test void staffCannotResolveReportOnOwnContent() throws Exception {
+        var draft=call(STAFF,post(ROOT+"/posts").content(REVIEW.replace("REVIEW","ANNOUNCEMENT")))
+            .andExpect(status().isCreated()).andReturn();
+        var json=new com.fasterxml.jackson.databind.ObjectMapper();
+        var id=json.readTree(draft.getResponse().getContentAsByteArray()).get("id").asText();
+        call(STAFF,post(ROOT+"/posts/"+id+"/submit").content("{\"version\":1}")).andExpect(status().isOk());
+        approve("post",id,1);
+        call(other,post(ROOT+"/reports").content("{\"targetId\":\""+id+"\",\"targetType\":\"post\",\"reason\":\"OTHER\"}"))
+            .andExpect(status().isBadRequest());
+        var created=call(other,post(ROOT+"/reports").content("{\"targetId\":\""+id+"\",\"targetType\":\"post\",\"reason\":\"SPAM\"}"))
+            .andExpect(status().isCreated()).andReturn();
+        var key=json.readTree(created.getResponse().getContentAsByteArray()).get("id").asText();
+        call(STAFF,post(ROOT+"/moderation/report/"+key+"/decision").content("{\"version\":1,\"action\":\"DISMISSED\",\"reason\":\"Đã kiểm tra\"}"))
+            .andExpect(status().isForbidden());
+        call(STAFF,get(ROOT+"/moderation/reports")).andExpect(jsonPath("$.total").value(1));
+    }
 }

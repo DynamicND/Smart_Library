@@ -17,7 +17,13 @@ public class CommunityService {
     public record Input(Integer version, String type, String title, String body, String categoryId, List<String> bookIds,
                         List<String> hashtags, boolean spoiler, boolean allowAiReuse, String parentId,
                         OffsetDateTime eventStart, OffsetDateTime eventEnd, String place) {}
-    public record Preference(String alias, boolean showBadge) {}
+    public record Preference(String alias, boolean showBadge, Boolean communityOptIn, boolean personalized) {}
+    public record Category(String name, Boolean active) {}
+    public record ReportInput(String targetType,String targetId,String reason,String detail) {}
+    public record Report(String id,String status) {}
+    public record ReportView(String id,String reason,String detail,String status,String resolution,Entry entry) {}
+    public record DecisionLog(int version,String actor,String action,String reason,OffsetDateTime decidedAt) {}
+    public record Moderation(Entry entry,List<DecisionLog> history) {}
     public record Rating(Double average, int count, Integer myStars, boolean canRate) {}
     public record BookTag(String id, String title, String author, boolean active, boolean verified, int availableCount,
                           List<String> shelves, Double average, int count, boolean saved) {}
@@ -27,8 +33,8 @@ public class CommunityService {
                         boolean spoiler, boolean masked, boolean allowAiReuse, String parentId, String postId,
                         OffsetDateTime eventStart, OffsetDateTime eventEnd, String place, OffsetDateTime publishedAt,
                         List<BookTag> books, int likes, int helpful, int comments, boolean liked, boolean bookmarked,
-                        boolean markedHelpful, boolean editing) {}
-    private record Row(String id, String author, String kind, String post, String parent, Integer published, Integer working) {}
+                        boolean markedHelpful, boolean editing, boolean featured, OffsetDateTime submittedAt) {}
+    private record Row(String id, String author, String kind, String post, String parent, Integer published, Integer working, String hidden) {}
     private static final Set<String> TYPES = Set.of("REVIEW","REFLECTION","LIST","TIPS","ANNOUNCEMENT","EVENT");
     private final JdbcTemplate db;
     public CommunityService(JdbcTemplate db) { this.db = db; }
@@ -61,7 +67,7 @@ public class CommunityService {
     private void lock() { db.queryForObject("SELECT id FROM community_guard WHERE id=1 FOR UPDATE",Integer.class); }
     private static Row row(ResultSet rs, int n) throws SQLException {
         return new Row(rs.getString("id"),rs.getString("author"),rs.getString("kind"),rs.getString("post_id"),
-                rs.getString("parent_id"),rs.getObject("published",Integer.class),rs.getObject("working",Integer.class));
+                rs.getString("parent_id"),rs.getObject("published",Integer.class),rs.getObject("working",Integer.class),rs.getString("hidden_reason"));
     }
     private Row find(String id, boolean comment) {
         var found = db.query("SELECT * FROM community_entry WHERE id=? AND NOT deleted",CommunityService::row,id);
@@ -70,17 +76,17 @@ public class CommunityService {
     }
     private Row visible(String id, boolean comment) {
         Row row=find(id,comment);
-        if (row.published()==null) throw missing();
+        if (row.published()==null || row.hidden()!=null) throw missing();
         if (comment) {
             visible(row.post(),false);
-            if (row.parent()!=null && find(row.parent(),true).published()==null) throw missing();
+            if (row.parent()!=null) visible(row.parent(),true);
         }
         return row;
     }
     private Row owned(User user, String id, boolean comment) {
         Row row=find(id,comment);
         if (!row.author().equals(user.username())) throw missing();
-        if (comment) visible(row.post(),false);
+        if (comment && !visibleBranch(row)) throw missing();
         return row;
     }
     private static int latest(Row row) { return row.working()!=null ? row.working() : row.published(); }
@@ -104,16 +110,22 @@ public class CommunityService {
     }
 
     public Preference preferences(User user) {
-        var profiles = db.query("SELECT alias,show_badge FROM community_profile WHERE username=?",
-                (rs,i) -> new Preference(rs.getString(1),rs.getBoolean(2)),user.username());
-        if (!profiles.isEmpty()) return profiles.getFirst();
+        var profile=profile(user);
+        if(profile!=null) return profile;
         lock();
-        profiles = db.query("SELECT alias,show_badge FROM community_profile WHERE username=?",
-                (rs,i) -> new Preference(rs.getString(1),rs.getBoolean(2)),user.username());
-        if (!profiles.isEmpty()) return profiles.getFirst();
-        var generated = new Preference("Bạn đọc "+UUID.randomUUID().toString().substring(0,8),false);
-        db.update("INSERT INTO community_profile(username,alias) VALUES (?,?)",user.username(),generated.alias());
-        return generated;
+        profile=profile(user);
+        if(profile!=null) return profile;
+        String alias="Bạn đọc "+UUID.randomUUID().toString().substring(0,8);
+        db.update("INSERT INTO community_profile(username,alias) VALUES (?,?)",user.username(),alias);
+        return profile(user);
+    }
+    private Preference profile(User user) {
+        var profiles=db.query("""
+            SELECT p.alias,p.show_badge,p.consent_at,r.personalized FROM community_profile p
+            LEFT JOIN library_reader r ON r.id=? WHERE p.username=?
+            """,(rs,i)->new Preference(rs.getString(1),rs.getBoolean(2),
+                rs.getBoolean(4) && rs.getObject(3)!=null,rs.getBoolean(4)),user.readerId(),user.username());
+        return profiles.isEmpty()?null:profiles.getFirst();
     }
     public Preference preferences(User user, Preference input) {
         lock();
@@ -123,10 +135,25 @@ public class CommunityService {
                 "Hãy chọn tên hiển thị khác mã tài khoản.");
         preferences(user);
         db.update("UPDATE community_profile SET alias=?,show_badge=? WHERE username=?",alias,input.showBadge(),user.username());
-        return new Preference(alias,input.showBadge());
+        if(Boolean.TRUE.equals(input.communityOptIn())) {
+            check(profile(user).personalized(),"Hãy bật gợi ý theo lịch sử mượn trước.");
+            db.update("UPDATE community_profile SET consent_at=CURRENT_TIMESTAMP WHERE username=? AND consent_at IS NULL",user.username());
+        } else if(Boolean.FALSE.equals(input.communityOptIn())) {
+            db.update("UPDATE community_profile SET consent_at=NULL WHERE username=?",user.username());
+            db.update("DELETE FROM community_read WHERE username=?",user.username());
+        }
+        return profile(user);
+    }
+    public void read(User user,String id) {
+        lock();
+        visible(id,false);
+        if(!preferences(user).communityOptIn()) return;
+        var day=java.time.LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        if(count("SELECT count(*) FROM community_read WHERE username=? AND entry_id=? AND read_day=?",user.username(),id,day)==0)
+            db.update("INSERT INTO community_read(username,entry_id,read_day) VALUES (?,?,?)",user.username(),id,day);
     }
     public List<Map<String,Object>> categories() {
-        return db.queryForList("SELECT id,name FROM community_category WHERE active ORDER BY name");
+        return db.queryForList("SELECT id,name,active FROM community_category ORDER BY name");
     }
 
     public Entry create(User user, Input input, String post) {
@@ -156,9 +183,10 @@ public class CommunityService {
         lock();
         Row row=owned(user,id,comment);
         version(row,input.version());
+        check(row.hidden()==null,"Nội dung đang bị ẩn.");
         check(!"PENDING".equals(status(row)),"Bản đang chờ duyệt. Hãy rút trước khi sửa.");
         if (!comment) require(row.kind().equals(input.type()),"Không thể đổi loại bài.");
-        save(row,input,latest(row)+1);
+        save(row,input,count("SELECT max(version) FROM community_revision WHERE entry_id=?",id)+1);
         return view(user,find(id,comment),true,true);
     }
 
@@ -190,6 +218,7 @@ public class CommunityService {
             """,row.id(),version,title,body,category,String.join(" ",tags),input.spoiler(),input.allowAiReuse(),
                 event?input.eventStart():null,event?input.eventEnd():null,event?clean(input.place()):null,
                 comment?"PENDING":"DRAFT",comment?OffsetDateTime.now():null);
+        if(input.allowAiReuse()) db.update("UPDATE community_revision SET reuse_changed_at=CURRENT_TIMESTAMP WHERE entry_id=? AND version=?",row.id(),version);
         for(int i=0;i<books.size();i++) db.update("INSERT INTO community_book VALUES (?,?,?,?)",row.id(),version,books.get(i),i);
         db.update("UPDATE community_entry SET working=? WHERE id=?",version,row.id());
     }
@@ -220,6 +249,7 @@ public class CommunityService {
         lock();
         Row row=owned(user,id,false);
         version(row,expected);
+        check(row.hidden()==null,"Nội dung đang bị ẩn.");
         check(status(row).equals(withdraw?"PENDING":"DRAFT"),"Trạng thái bài đã thay đổi.");
         if(!withdraw) validateSubmission(row);
         db.update("UPDATE community_revision SET status=?,submitted_at=CURRENT_TIMESTAMP WHERE entry_id=? AND version=?",
@@ -231,7 +261,10 @@ public class CommunityService {
         lock();
         forbid(!"staff".equals(staff.role()));
         Row row=find(id,comment);
+        if("HIDE".equals(action)||"RESTORE".equals(action))
+            return visibility(staff,row,expected,"HIDE".equals(action),clean(reason));
         version(row,expected);
+        check(row.hidden()==null,"Nội dung đang bị ẩn.");
         check(status(row).equals("PENDING"),"Nội dung đã được xử lý.");
         require("APPROVE".equals(action) || "REJECT".equals(action),"Quyết định không hợp lệ.");
         boolean approve="APPROVE".equals(action);
@@ -246,8 +279,7 @@ public class CommunityService {
                 spoiler=(spoiler OR ?) WHERE entry_id=? AND version=?
                 """,spoiler,id,expected);
         } else db.update("UPDATE community_revision SET status='REJECTED',reason=? WHERE entry_id=? AND version=?",reason,id,expected);
-        db.update("INSERT INTO community_decision(entry_id,version,actor,action,reason) VALUES (?,?,?,?,?)",
-                id,expected,staff.username(),action,reason);
+        log(staff,row,expected,action,reason);
         return view(staff,find(id,comment),true,true);
     }
 
@@ -255,13 +287,18 @@ public class CommunityService {
         lock();
         Row row=owned(user,id,comment);
         version(row,expected);
-        db.update("UPDATE community_entry SET deleted=true WHERE id=? OR parent_id=? OR post_id=?",id,id,id);
+        db.update("""
+            UPDATE community_report SET status='DISMISSED',open_key=NULL,resolution='Đối tượng đã xóa',
+            resolved_at=CURRENT_TIMESTAMP WHERE status='OPEN' AND entry_id IN
+            (SELECT id FROM community_entry WHERE id=? OR parent_id=? OR post_id=?)
+            """,id,id,id);
+        db.update("UPDATE community_entry SET featured_at=NULL,deleted=true WHERE id=? OR parent_id=? OR post_id=?",id,id,id);
     }
     public void reuse(User user,String id,boolean comment,int version,boolean enabled) {
         lock();
         Row row=owned(user,id,comment);
         check(Objects.equals(row.published(),version) || Objects.equals(row.working(),version),"Phiên bản không còn hiệu lực.");
-        db.update("UPDATE community_revision SET allow_ai=? WHERE entry_id=? AND version=?",enabled,id,version);
+        db.update("UPDATE community_revision SET allow_ai=?,reuse_changed_at=CURRENT_TIMESTAMP WHERE entry_id=? AND version=?",enabled,id,version);
     }
 
     private boolean returned(String reader,String book) {
@@ -335,7 +372,7 @@ public class CommunityService {
         }
         Row row=visible(id,comment);
         forbid(kind.equals("helpful") && row.author().equals(viewer.username()));
-        if(!has(viewer,id,kind)) db.update("INSERT INTO community_interaction VALUES (?,?,?)",viewer.username(),id,kind);
+        if(!has(viewer,id,kind)) db.update("INSERT INTO community_interaction(username,entry_id,kind) VALUES (?,?,?)",viewer.username(),id,kind);
     }
     private boolean has(User viewer,String id,String kind) {
         return count("SELECT count(*) FROM community_interaction WHERE username=? AND entry_id=? AND kind=?",viewer.username(),id,kind)>0;
@@ -345,7 +382,9 @@ public class CommunityService {
     }
 
     private Entry view(User viewer,Row row,boolean working,boolean reveal) {
-        int version=working?latest(row):row.published();
+        return view(viewer,row,working,reveal,working?latest(row):row.published());
+    }
+    private Entry view(User viewer,Row row,boolean working,boolean reveal,int version) {
         var author=db.queryForMap("""
             SELECT p.alias,p.show_badge,a.reader_id,a.role FROM community_profile p
             JOIN library_account a ON a.username=p.username WHERE p.username=?
@@ -357,25 +396,33 @@ public class CommunityService {
                     bookIds(row,version),rs.getString("hashtags").isBlank()?List.of():List.of(rs.getString("hashtags").split(" ")),
                     rs.getBoolean("spoiler"),rs.getBoolean("allow_ai"),row.parent(),rs.getObject("event_start",OffsetDateTime.class),
                     rs.getObject("event_end",OffsetDateTime.class),rs.getString("place")),row.id(),version);
-        boolean masked=revision.spoiler() && !reveal;
+        boolean hidden=row.hidden()!=null;
+        boolean masked=(hidden && (mine || !"staff".equals(viewer.role()))) || revision.spoiler() && !reveal;
         List<BookTag> books=masked?List.of():revision.bookIds().stream().map(id -> tag(viewer,id,verifiedReader)).toList();
         int replies=masked?0:count("""
-            SELECT count(*) FROM community_entry c WHERE c.post_id=? AND NOT c.deleted AND c.published IS NOT NULL
+            SELECT count(*) FROM community_entry c WHERE c.post_id=? AND c.hidden_reason IS NULL AND NOT c.deleted AND c.published IS NOT NULL
             AND (c.parent_id IS NULL OR EXISTS (SELECT 1 FROM community_entry p
                 JOIN community_revision r ON r.entry_id=p.id AND r.version=p.published
-                WHERE p.id=c.parent_id AND NOT p.deleted AND NOT r.spoiler))
+                WHERE p.id=c.parent_id AND p.hidden_reason IS NULL AND NOT p.deleted AND NOT r.spoiler))
             """,row.id());
         var time=db.queryForObject("SELECT published_at FROM community_revision WHERE entry_id=? AND version=?",
                 (rs,n)->rs.getObject(1,OffsetDateTime.class),row.id(),version);
         String reason=working?db.queryForObject("SELECT reason FROM community_revision WHERE entry_id=? AND version=?",
                 String.class,row.id(),version):null;
+        var meta=db.queryForObject("""
+            SELECT e.featured_at,r.submitted_at FROM community_entry e JOIN community_revision r ON e.id=r.entry_id
+            WHERE e.id=? AND r.version=?
+            """,(rs,n)->new OffsetDateTime[]{rs.getObject(1,OffsetDateTime.class),rs.getObject(2,OffsetDateTime.class)},row.id(),version);
+        if(working && row.published()!=null && row.working()!=null)
+            time=db.queryForObject("SELECT published_at FROM community_revision WHERE entry_id=? AND version=?",
+                (rs,n)->rs.getObject(1,OffsetDateTime.class),row.id(),row.published());
         return new Entry(row.id(),version,row.kind(),(String)author.get("alias"),"staff".equals(author.get("role")),mine,
-                working?status(row):"PUBLISHED",reason,masked?null:revision.title(),masked?null:revision.body(),
+                hidden?"HIDDEN":working?status(row):"PUBLISHED",hidden?row.hidden():reason,masked?null:revision.title(),masked?null:revision.body(),
                 masked?null:revision.categoryId(),masked?List.of():revision.hashtags(),revision.spoiler(),masked,
                 mine && revision.allowAiReuse(),row.parent(),row.post(),masked?null:revision.eventStart(),
                 masked?null:revision.eventEnd(),masked?null:revision.place(),time,books,
                 interactions(row.id(),"like"),interactions(row.id(),"helpful"),replies,has(viewer,row.id(),"like"),
-                has(viewer,row.id(),"bookmark"),has(viewer,row.id(),"helpful"),mine && row.working()!=null);
+                has(viewer,row.id(),"bookmark"),has(viewer,row.id(),"helpful"),mine && row.working()!=null,meta[0]!=null,meta[1]);
     }
     public Entry entry(User user,String id,boolean comment,boolean reveal,boolean mine) {
         Row row=mine?owned(user,id,comment):visible(id,comment);
@@ -391,10 +438,15 @@ public class CommunityService {
     }
 
     public Page<Entry> posts(User viewer,String query,String type,String category,String book,int page,int size) {
+        return posts(viewer,query,type,category,book,page,size,false);
+    }
+    public Page<Entry> posts(User viewer,String query,String type,String category,String book,int page,int size,boolean featured) {
         var rows=db.query("""
             SELECT e.* FROM community_entry e JOIN community_revision r ON r.entry_id=e.id AND r.version=e.published
-            WHERE e.post_id IS NULL AND NOT e.deleted ORDER BY r.published_at DESC,e.id DESC
-            """,CommunityService::row);
+            WHERE e.post_id IS NULL AND NOT e.deleted AND e.hidden_reason IS NULL
+            AND (NOT ? OR e.featured_at IS NOT NULL)
+            ORDER BY CASE WHEN ? THEN e.featured_at ELSE r.published_at END DESC,e.id DESC
+            """,CommunityService::row,featured,featured);
         String key=normalized(query);
         if (key.isEmpty() && category.isEmpty() && book.isEmpty()) {
             var selected=page(rows.stream().filter(row->type.isBlank() || row.kind().equals(type)).toList(),page,size);
@@ -417,8 +469,8 @@ public class CommunityService {
         Row post=visible(id,false);
         if(!reveal && hasSpoiler(post)) return page(List.of(),page,size);
         var rows=db.query("""
-            SELECT e.* FROM community_entry e WHERE e.post_id=? AND NOT e.deleted AND e.published IS NOT NULL
-            AND (e.parent_id IS NULL OR EXISTS (SELECT 1 FROM community_entry p WHERE p.id=e.parent_id AND NOT p.deleted))
+            SELECT e.* FROM community_entry e WHERE e.post_id=? AND e.hidden_reason IS NULL AND NOT e.deleted AND e.published IS NOT NULL
+            AND (e.parent_id IS NULL OR EXISTS (SELECT 1 FROM community_entry p WHERE p.id=e.parent_id AND p.hidden_reason IS NULL AND NOT p.deleted))
             ORDER BY e.created_at DESC,e.id DESC
             """,CommunityService::row,id);
         var result=new ArrayList<Row>();
@@ -430,21 +482,165 @@ public class CommunityService {
         return new Page<>(selected.items().stream().map(row->view(user,row,false,false)).toList(),selected.total(),page,size);
     }
     public Page<Entry> personal(User viewer,String scope,int page,int size) {
-        boolean queue=scope.equals("queue");
-        if(queue) forbid(!"staff".equals(viewer.role()));
         String clause=switch(scope) {
             case "posts" -> "e.author=? AND e.post_id IS NULL";
             case "comments" -> "e.author=? AND e.post_id IS NOT NULL";
-            case "bookmarks" -> "e.published IS NOT NULL AND EXISTS (SELECT 1 FROM community_interaction i WHERE i.entry_id=e.id AND i.username=? AND i.kind='bookmark')";
-            case "queue" -> "EXISTS (SELECT 1 FROM community_revision r WHERE r.entry_id=e.id AND r.version=e.working AND r.status='PENDING')";
+            case "bookmarks" -> "e.hidden_reason IS NULL AND e.published IS NOT NULL AND EXISTS (SELECT 1 FROM community_interaction i WHERE i.entry_id=e.id AND i.username=? AND i.kind='bookmark')";
             default -> throw missing();
         };
         var rows=db.query("""
             SELECT e.* FROM community_entry e WHERE NOT e.deleted AND
             """+clause+" ORDER BY e.created_at DESC,e.id DESC",CommunityService::row,
-                queue?new Object[]{}:new Object[]{viewer.username()});
+                viewer.username());
+        if(scope.equals("comments")) rows=rows.stream().filter(this::visibleBranch).toList();
         var selected=page(rows,page,size);
         var result=selected.items().stream().map(row->view(viewer,row,!scope.equals("bookmarks"),!scope.equals("bookmarks"))).toList();
         return new Page<>(result,selected.total(),page,size);
+    }
+
+    private boolean visibleBranch(Row row) {
+        if(row.post()==null) return true;
+        return count("""
+            SELECT count(*) FROM community_entry WHERE (id=? OR id=?) AND NOT deleted
+                AND published IS NOT NULL AND hidden_reason IS NULL
+            """,row.post(),row.parent())==(row.parent()==null?1:2);
+    }
+
+    public void category(User user,String id,Category input) {
+        forbid(!"staff".equals(user.role()));
+        lock();
+        String name=clean(input.name()).replaceAll("\\s+"," ");
+        String key=normalized(name);
+        require(!key.isEmpty() && name.length()<=80 && key.length()<=160,"Tên chuyên mục cần từ 1 đến 80 ký tự.");
+        for(var category:categories()) {
+            if(!category.get("id").equals(id)) check(!key.equals(normalized((String)category.get("name"))),"Chuyên mục đã tồn tại.");
+        }
+        if(id==null) {
+            db.update("INSERT INTO community_category(id,name,name_key,active) VALUES (?,?,?,?)",
+                    UUID.randomUUID().toString().substring(0,24),name,key,!Boolean.FALSE.equals(input.active()));
+        } else {
+            require(input.active()!=null,"Cần chọn trạng thái chuyên mục.");
+            if(db.update("UPDATE community_category SET name=?,name_key=?,active=? WHERE id=?",name,key,input.active(),id)==0) throw missing();
+        }
+    }
+
+    public void feature(User staff,String id,boolean enabled) {
+        forbid(!"staff".equals(staff.role()));
+        lock();
+        Row row=visible(id,false);
+        db.update("UPDATE community_entry SET featured_at="+(enabled?"COALESCE(featured_at,CURRENT_TIMESTAMP)":"NULL")+" WHERE id=?",id);
+        log(staff,row,row.published(),enabled?"FEATURE":"UNFEATURE","");
+    }
+
+    private void log(User staff,Row row,int version,String action,String reason) {
+        db.update("INSERT INTO community_decision(entry_id,version,actor,action,reason) VALUES (?,?,?,?,?)",
+            row.id(),version,staff.username(),action,reason);
+    }
+
+    public Moderation moderation(User staff,String id,boolean comment) {
+        forbid(!"staff".equals(staff.role()));
+        Row row=find(id,comment);
+        if(row.published()==null && "DRAFT".equals(status(row))) throw missing();
+        boolean working=row.working()!=null && !"DRAFT".equals(status(row));
+        var history=db.query("""
+            SELECT version,actor,action,reason,decided_at FROM community_decision WHERE entry_id=? ORDER BY id DESC
+            """,(rs,n)->new DecisionLog(rs.getInt(1),rs.getString(2),rs.getString(3),rs.getString(4),
+                rs.getObject(5,OffsetDateTime.class)),id);
+        return new Moderation(view(staff,row,working,true),history);
+    }
+
+    public Page<Entry> queue(User staff,String state,String kind,int page,int size) {
+        forbid(!"staff".equals(staff.role()));
+        require(Set.of("PENDING","HIDDEN","PUBLISHED","REJECTED").contains(state) &&
+                Set.of("","post","comment").contains(kind),"Bộ lọc không hợp lệ.");
+        String clause=switch(state) {
+            case "HIDDEN" -> "e.hidden_reason IS NOT NULL";
+            case "PUBLISHED" -> "e.hidden_reason IS NULL AND e.published IS NOT NULL";
+            default -> "e.hidden_reason IS NULL AND r.version=e.working AND r.status=?";
+        };
+        String filter=kind.isEmpty()?"":kind.equals("post")?" AND e.post_id IS NULL":" AND e.post_id IS NOT NULL";
+        var rows=db.query("""
+            SELECT e.* FROM community_entry e JOIN community_revision r
+            ON r.entry_id=e.id AND r.version=COALESCE(e.working,e.published)
+            WHERE NOT e.deleted AND
+            """+clause+filter+" ORDER BY r.submitted_at DESC,e.id DESC",CommunityService::row,
+            Set.of("PENDING","REJECTED").contains(state)?new Object[]{state}:new Object[]{});
+        var selected=page(rows.stream().filter(this::visibleBranch).toList(),page,size);
+        boolean working=!"PUBLISHED".equals(state);
+        return new Page<>(selected.items().stream().map(row->view(staff,row,working,true)).toList(),selected.total(),page,size);
+    }
+
+    private Entry visibility(User staff,Row row,Integer expected,boolean hide,String reason) {
+        check(row.published()!=null && row.published().equals(expected),"Phiên bản công khai đã thay đổi.");
+        check(hide==(row.hidden()==null),"Trạng thái đã thay đổi.");
+        require(reason.length()<=500 && (!hide || !reason.isBlank()),"Hãy nhập lý do ẩn từ 1 đến 500 ký tự.");
+        check(visibleBranch(row),"Nội dung gốc đang bị ẩn.");
+        if(hide) {
+            if(row.working()!=null) {
+                db.update("UPDATE community_revision SET status='REJECTED',reason=? WHERE entry_id=? AND version=?",reason,row.id(),row.working());
+                log(staff,row,row.working(),"REJECT",reason);
+            }
+            db.update("UPDATE community_entry SET hidden_reason=?,working=NULL,featured_at=NULL WHERE id=?",reason,row.id());
+        } else {
+            validateBooks(bookIds(row,expected));
+            db.update("UPDATE community_entry SET hidden_reason=NULL WHERE id=?",row.id());
+        }
+        log(staff,row,expected,hide?"HIDE":"RESTORE",reason);
+        return view(staff,find(row.id(),row.post()!=null),false,true);
+    }
+
+    public Report report(User user,ReportInput input) {
+        lock();
+        require("post".equals(input.targetType()) || "comment".equals(input.targetType()),"Loại nội dung không hợp lệ.");
+        Row row=visible(input.targetId(),"comment".equals(input.targetType()));
+        String detail=clean(input.detail());
+        require(input.reason()!=null && Set.of("SPAM","ABUSE","PERSONAL_DATA","SPOILER","OTHER").contains(input.reason()) &&
+            detail.length()<=500 && (!"OTHER".equals(input.reason()) || !detail.isBlank()),"Chọn lý do và mô tả tối đa 500 ký tự.");
+        check(count("SELECT count(*) FROM community_report WHERE reporter=? AND open_key=?",user.username(),row.id())==0,
+                "Bạn đã gửi báo cáo đang chờ xử lý.");
+        String id=UUID.randomUUID().toString();
+        db.update("""
+            INSERT INTO community_report(id,reporter,entry_id,version,reason,detail,open_key) VALUES (?,?,?,?,?,?,?)
+            """,id,user.username(),row.id(),row.published(),input.reason(),detail,row.id());
+        return new Report(id,"OPEN");
+    }
+
+    public Page<ReportView> reports(User staff,String state,int page,int size) {
+        forbid(!"staff".equals(staff.role()));
+        require(Set.of("OPEN","ACTIONED","DISMISSED").contains(state),"Trạng thái báo cáo không hợp lệ.");
+        var records=db.queryForList("""
+            SELECT r.id,r.version,r.reason,r.detail,r.status,r.resolution,r.entry_id,e.post_id
+            FROM community_report r JOIN community_entry e ON e.id=r.entry_id WHERE r.status=? AND NOT e.deleted
+            ORDER BY r.created_at DESC,r.id DESC
+            """,state);
+        var selected=page(records,page,size);
+        return new Page<>(selected.items().stream().map(r->{
+            Row row=find((String)r.get("entry_id"),r.get("post_id")!=null);
+            return new ReportView((String)r.get("id"),(String)r.get("reason"),(String)r.get("detail"),
+                (String)r.get("status"),(String)r.get("resolution"),view(staff,row,false,true,(Integer)r.get("version")));
+        }).toList(),selected.total(),page,size);
+    }
+
+    public Report resolve(User staff,String id,Integer version,String action,String reason) {
+        forbid(!"staff".equals(staff.role()));
+        lock();
+        var reports=db.queryForList("""
+            SELECT r.status,r.version,e.author,e.id,e.post_id FROM community_report r
+            JOIN community_entry e ON r.entry_id=e.id WHERE r.id=?
+            """,id);
+        if(reports.isEmpty()) throw missing();
+        var data=reports.getFirst();
+        forbid(staff.username().equals(data.get("author")));
+        check("OPEN".equals(data.get("status")) && data.get("version").equals(version),"Báo cáo đã thay đổi.");
+        reason=clean(reason);
+        require(("ACTIONED".equals(action)||"DISMISSED".equals(action)) && !reason.isBlank() && reason.length()<=500,
+            "Chọn cách xử lý và nhập lý do từ 1 đến 500 ký tự.");
+        Row row=find((String)data.get("id"),data.get("post_id")!=null);
+        if("ACTIONED".equals(action) && row.hidden()==null) visibility(staff,row,version,true,reason);
+        db.update("""
+            UPDATE community_report SET status=?,resolution=?,actor=?,open_key=NULL,resolved_at=CURRENT_TIMESTAMP WHERE id=?
+            """,action,reason,staff.username(),id);
+        log(staff,row,version,action,reason);
+        return new Report(id,action);
     }
 }

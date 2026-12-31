@@ -104,3 +104,21 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
         result = await self.post("embed", texts=["sách", "truyện"])
         self.assertEqual(result["vectors"], [[1.,0.],[0.,1.]])
         self.assertEqual(result["model"], routes.MODEL_NAME)
+
+    async def test_editor_suggestions_are_bounded_and_versioned(self):
+        text = "Tôi thíc đọc sách về thiên nhiên. Cuốn sách giúp tôi hiểu hơn về rừng."
+        for task, limit in (("SPELLING", 1), ("TITLE", 3), ("EXCERPT", 1), ("HASHTAGS", 5)):
+            result = await self.post("assistant", task=task, text=text, version=2)
+            self.assertEqual(result["version"], 2)
+            self.assertTrue(1 <= len(result["suggestions"]) <= limit)
+            if task == "SPELLING":
+                self.assertIn("thích", result["suggestions"][0])
+            if task == "TITLE":
+                self.assertTrue(any("thiên nhiên" in title for title in result["suggestions"]))
+                self.assertNotIn("thíc ", " ".join(result["suggestions"]))
+            if task == "HASHTAGS":
+                self.assertIn("thiên_nhiên", result["suggestions"])
+                self.assertNotIn("thíc", result["suggestions"])
+                self.assertNotIn("rừng_và", result["suggestions"])
+            if task == "EXCERPT":
+                self.assertLessEqual(len(result["suggestions"][0]), 300)

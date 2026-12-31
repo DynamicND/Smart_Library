@@ -30,7 +30,7 @@ import vn.smartlibrary.circulation.LibraryService.Loan;
 
 
 @RestController
-@RequestMapping("/api/ai")
+@RequestMapping("/api")
 public class DiscoveryController {
     public record SearchInput(String query, String genre, String availability) {}
     public record SummaryResult(String summary, String source) {}
@@ -70,7 +70,7 @@ public class DiscoveryController {
                 .filter(b -> normalized(b.title()+" "+b.author()+" "+b.description()).contains(key))
                 .map(BookText::id).limit(5).toList(),"lexical");
     }
-    @PostMapping(value = "/search", headers = "X-Library-Request")
+    @PostMapping(value = "/ai/search", headers = "X-Library-Request")
     public Ranking search(@RequestBody SearchInput input, HttpServletRequest request) {
         var user = Accounts.signedIn(request);
         String query = input.query() == null ? "" : input.query().strip();
@@ -98,7 +98,7 @@ public class DiscoveryController {
         }
     }
 
-    @GetMapping("/books/{id}/summary")
+    @GetMapping("/ai/books/{id}/summary")
     public SummaryResult summary(@PathVariable String id, HttpServletRequest request) {
         var user = Accounts.signedIn(request);
         var book = library.snapshot(user).books().stream()
@@ -128,7 +128,7 @@ public class DiscoveryController {
         }
     }
 
-    @GetMapping("/recommendations")
+    @GetMapping("/ai/recommendations")
     public ResponseEntity<RecommendationsResult> recommendations(HttpServletRequest request) {
         var user = Accounts.signedIn(request);
         if (!"reader".equals(user.role())) {
@@ -189,4 +189,29 @@ public class DiscoveryController {
         return new Ranking(ids.filter(Objects::nonNull).filter(allowed::contains).distinct().limit(limit).toList(), method);
     }
 
+
+    @PostMapping(value="/community/assistant",headers="X-Library-Request")
+    public ResponseEntity<AiServiceClient.Suggestions> assistant(HttpServletRequest request,
+            @RequestBody AiServiceClient.EditorInput input) {
+        var user=Accounts.signedIn(request);
+        var limits=Map.of("TITLE",3,"HASHTAGS",5,"SPELLING",1,"EXCERPT",1);
+        var sizes=Map.of("TITLE",150,"HASHTAGS",30,"SPELLING",20000,"EXCERPT",300);
+        String task=Objects.toString(input.task(),"");
+        String text=Objects.toString(input.text(),"").strip();
+        if(!limits.containsKey(task) || input.version()==null || input.version()<0 || text.isBlank() || text.length()>20000)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Kiểm tra tác vụ và nội dung bản thảo.");
+        if(!allowed(user.username())) throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,"Hãy thử lại sau tối đa 60 giây.");
+        text=text.replaceAll("(?i)[\\w.+-]+@[\\w.-]+\\.[a-z]{2,}|(?<!\\w)\\+?\\d(?:[ .-]?\\d){8,}(?!\\w)","[đã ẩn]");
+        for(String key:List.of(user.username(),Objects.toString(user.readerId(),""))) {
+            if(!key.isBlank()) text=text.replaceAll("(?iu)\\b"+java.util.regex.Pattern.quote(key)+"\\b","[đã ẩn]");
+        }
+        var result=ai.edit(new AiServiceClient.EditorInput(task,text,input.version()));
+        var suggestions=result.suggestions();
+        if(!input.version().equals(result.version()) || suggestions==null || suggestions.isEmpty() ||
+                suggestions.size()>limits.get(task) || suggestions.stream().anyMatch(s->s==null || s.isBlank() ||
+                s.length()>sizes.get(task) || s.contains("<") || s.contains(">") ||
+                ("HASHTAGS".equals(task) && !s.matches("[\\p{L}\\p{N}_]{2,30}"))))
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Đề xuất không hợp lệ. Hãy thử lại.");
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
+    }
 }

@@ -39,7 +39,7 @@ class PostgresCirculationIT extends LibraryFixture {
             new JdbcTemplate(db).execute("CREATE EXTENSION IF NOT EXISTS vector");
             db.setUrl("jdbc:postgresql://127.0.0.1:" + port
                     + "/library_test?socketTimeout=10&connectTimeout=3&currentSchema=" + schema + ",public");
-            new ResourceDatabasePopulator(new ClassPathResource("db/changelog/library.sql"), new ClassPathResource("db/changelog/features.sql"), new ClassPathResource("db/changelog/discovery.sql"), new ClassPathResource("db/changelog/community.sql")).execute(db);
+            new ResourceDatabasePopulator(new ClassPathResource("db/changelog/library.sql"), new ClassPathResource("db/changelog/features.sql"), new ClassPathResource("db/changelog/discovery.sql"), new ClassPathResource("db/changelog/community.sql"), new ClassPathResource("db/changelog/moderation.sql")).execute(db);
             return db;
         }
     }

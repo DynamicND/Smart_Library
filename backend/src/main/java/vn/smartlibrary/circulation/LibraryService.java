@@ -123,9 +123,15 @@ public class LibraryService {
         audit(actor, locked ? "LOCK_CARD" : "UNLOCK_CARD", id);
     }
 
+    @Transactional
     public void setPreference(User user, Boolean enabled) {
         if (user.readerId() == null) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Chức năng dành cho độc giả.");
         if (enabled == null) throw invalid("Cần chọn trạng thái cá nhân hóa.");
+        jdbc.queryForObject("SELECT id FROM community_guard WHERE id=1 FOR UPDATE",Integer.class);
+        if (!enabled) {
+            jdbc.update("UPDATE community_profile SET consent_at=NULL WHERE username=?",user.username());
+            jdbc.update("DELETE FROM community_read WHERE username=?",user.username());
+        }
         requireChanged(jdbc.update("UPDATE library_reader SET personalized=? WHERE id=?", enabled, user.readerId()), "Không tìm thấy mã thẻ.");
     }
 

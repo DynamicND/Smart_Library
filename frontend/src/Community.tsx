@@ -12,17 +12,17 @@ type Entry = {
   spoiler: boolean; masked: boolean; allowAiReuse: boolean; parentId: string; postId: string;
   eventStart: string; eventEnd: string; place: string; publishedAt: string; books: Tag[];
   likes: number; helpful: number; comments: number; liked: boolean; bookmarked: boolean; markedHelpful: boolean;
-  editing: boolean;
+  editing: boolean; featured:boolean; submittedAt:string;
 };
-type Category = {id: string; name: string};
+type Category = {id: string; name: string; active:boolean};
 type Rating = { average: number | null; count: number; myStars: number | null; canRate: boolean };
-type Preference = { alias: string; showBadge: boolean };
+type Preference = { alias: string; showBadge: boolean; communityOptIn:boolean; personalized:boolean };
 const types: Record<string,string> = {
   REVIEW:"Review", REFLECTION:"Cảm nhận", LIST:"Danh sách", TIPS:"Kinh nghiệm",
   ANNOUNCEMENT:"Thông báo", EVENT:"Sự kiện"
 };
 const statuses: Record<string,string> = {
-  DRAFT:"Bản nháp", PENDING:"Chờ duyệt", PUBLISHED:"Đã đăng", REJECTED:"Bị từ chối"
+  HIDDEN:"Đã ẩn", DRAFT:"Bản nháp", PENDING:"Chờ duyệt", PUBLISHED:"Đã đăng", REJECTED:"Bị từ chối"
 };
 
 const primary = "min-h-11 rounded-xl bg-primary px-4 py-2 font-semibold text-on-primary hover:bg-primary-container disabled:opacity-50";
@@ -73,7 +73,7 @@ export function CommunitySettings() {
     const form=new FormData(event.currentTarget);
     setBusy(true);
     try {
-      await request("/community/me/preferences","PUT",{alias:form.get("alias"),showBadge:form.has("showBadge")});
+      await request("/community/me/preferences","PUT",{alias:form.get("alias"),showBadge:form.has("showBadge"),communityOptIn:form.has("communityOptIn")});
       setNote("Đã lưu thiết lập.");
       setReload(n=>n+1);
     } catch(e) {setNote(message(e));} finally { setBusy(false); }
@@ -83,6 +83,10 @@ export function CommunitySettings() {
     {!data.value ? <Notice error={data.error}/> : <form key={reload} onSubmit={save} className="space-y-3">
       <label className="block">Tên hiển thị<input className={field} name="alias" required minLength={2} maxLength={40} defaultValue={data.value.alias}/></label>
       <label className="flex items-center gap-2"><input type="checkbox" name="showBadge" defaultChecked={data.value.showBadge}/>Hiện huy hiệu Đã mượn và trả trên sách đã gắn</label>
+      {data.value.personalized ? <label className="flex items-start gap-2">
+        <input name="communityOptIn" type="checkbox" defaultChecked={data.value.communityOptIn}/>
+        Dùng lượt đọc và tương tác để gợi ý sách. Tắt tùy chọn sẽ xóa lịch sử đọc bài.
+      </label> : <p className="text-sm">Muốn dùng tương tác cộng đồng, hãy <a href="#/lich-su" className="text-primary underline">bật gợi ý theo lịch sử mượn</a> trước.</p>}
       <button className={primary} disabled={busy}>Lưu thiết lập</button>
       {note && <p role="status">{note}</p>}
     </form>}
@@ -169,10 +173,11 @@ function Content({entry,actions,full,privateView=false}:{entry:Entry;actions:Act
     <div className="flex flex-wrap items-center gap-2 text-sm text-on-surface-variant">
       <span className="font-semibold text-primary">{entry.author}</span>
       {entry.staff && <span>Thủ thư</span>}
+      {entry.featured && <span className="font-medium text-[#71430e]">★ Nổi bật</span>}
       {entry.publishedAt && <span>{date(entry.publishedAt)}</span>}
       {privateView && <span className="rounded-full bg-[#f9edcf] px-2 py-1 text-[#71430e]">{statuses[entry.status]}</span>}
     </div>
-    {entry.masked ? <a className="block text-primary underline" href={"#"+target}>Có thể tiết lộ tình tiết · Xem bài</a> : <>
+    {entry.status==="HIDDEN" && entry.masked ? null : entry.masked ? <a className="block text-primary underline" href={"#"+target}>Có thể tiết lộ tình tiết · Xem bài</a> : <>
       {!entry.postId && <h2 className="break-words text-xl font-semibold leading-snug sm:text-2xl">
         {full ? entry.title || "Chưa có tiêu đề" : <a href={"#"+target} className="hover:text-primary">{entry.title}</a>}
       </h2>}
@@ -198,6 +203,9 @@ function Interactions({entry,actions}:{entry:Entry;actions:Actions}) {
         <button className={secondary} disabled={actions.busy} aria-pressed={entry.bookmarked}
           onClick={()=>toggle("bookmark",!entry.bookmarked)}>{entry.bookmarked?"Bỏ lưu bài":"Lưu bài"}</button>
       </>}
+    {!entry.mine && <ReportForm entry={entry} actions={actions}/>}
+    {actions.staff && !entry.postId && <button className={secondary} disabled={actions.busy}
+      onClick={()=>toggle("featured",!entry.featured)}>{entry.featured?"Bỏ nổi bật":"Chọn nổi bật"}</button>}
     {entry.mine && <a className="px-2 py-2 text-primary underline" href={"#"+actions.base+(entry.postId?"/binh-luan":"/cua-toi")}>Quản lý</a>}
   </div>;
 }
@@ -206,7 +214,7 @@ function OwnerActions({entry,actions}:{entry:Entry;actions:Actions}) {
   const path=(entry.postId?"/comments/":"/posts/")+entry.id;
   const version=entry.version;
   return <div className="flex flex-wrap items-center gap-2">
-    {entry.status!=="PENDING" && <a className={secondary} href={"#"+actions.base+(entry.postId?"/sua-binh-luan/":"/sua/")+entry.id}>Chỉnh sửa</a>}
+    {entry.status!=="PENDING" && entry.status!=="HIDDEN" && <a className={secondary} href={"#"+actions.base+(entry.postId?"/sua-binh-luan/":"/sua/")+entry.id}>Chỉnh sửa</a>}
     {entry.status==="DRAFT" && <button className={primary} disabled={actions.busy}
       onClick={()=>actions.run("POST",path+"/submit",{version})}>Gửi duyệt</button>}
     {entry.status==="PENDING" && !entry.postId && <button className={secondary} disabled={actions.busy}
@@ -214,6 +222,7 @@ function OwnerActions({entry,actions}:{entry:Entry;actions:Actions}) {
     {entry.status==="PUBLISHED" && <a href={"#"+actions.base+"/bai/"+(entry.postId||entry.id)} className="text-primary underline">Xem bài</a>}
     {entry.allowAiReuse && <button className="text-sm text-primary underline" disabled={actions.busy}
       onClick={()=>actions.run("PUT",path+"/ai-reuse",{version,enabled:false})}>Thu hồi quyền dùng cho AI</button>}
+    {entry.editing && entry.publishedAt && <PublishedReuse entry={entry} actions={actions}/>}
     <button className="px-2 py-2 text-error underline" disabled={actions.busy} onClick={()=>{
       if(window.confirm("Xóa nội dung này cùng các phản hồi liên quan?")) void actions.run("DELETE",path+"?version="+version);
     }}>Xóa</button>
@@ -227,6 +236,13 @@ function Decision({entry,actions}:{entry:Entry;actions:Actions}) {
   const decide=(action:string)=>actions.run("POST","/moderation/"+(entry.postId?"comment":"post")+"/"+entry.id+"/decision",
     {action,reason,spoiler,version:entry.version});
   return <div className="space-y-3 border-t border-outline-variant pt-4">
+    <History entry={entry} reload={actions.reload}/>
+    {entry.status==="HIDDEN" && <button className={primary} disabled={actions.busy} onClick={()=>decide("RESTORE")}>Khôi phục bản đã duyệt</button>}
+    {entry.status==="PUBLISHED" && <>
+      <label className="block">Lý do ẩn<textarea className={field} value={reason} onChange={e=>setReason(e.target.value)} maxLength={500}/></label>
+      <button className={secondary} disabled={actions.busy||!reason.trim()} onClick={()=>decide("HIDE")}>Ẩn nội dung</button>
+    </>}
+    {entry.status==="PENDING" && <>
     {entry.postId && <a href={"#"+actions.base+"/bai/"+entry.postId} className="text-primary underline">Xem bài gốc</a>}
     <label className="flex items-center gap-2"><input type="checkbox" checked={spoiler} disabled={entry.spoiler}
       onChange={event=>setSpoiler(event.target.checked)}/>Cảnh báo tiết lộ nội dung</label>
@@ -235,20 +251,32 @@ function Decision({entry,actions}:{entry:Entry;actions:Actions}) {
     <div className="flex gap-3">
       <button className={primary} disabled={!canApprove||actions.busy} onClick={()=>decide("APPROVE")}>Duyệt</button>
       <button className={secondary} disabled={!reason.trim()||actions.busy} onClick={()=>decide("REJECT")}>Từ chối</button>
-    </div>
+    </div></>}
   </div>;
 }
 
 function Feed({actions,scope,categories}:{actions:Actions;scope:string;categories:Category[]}) {
   const [page,setPage]=useState(1);
   const [query,setQuery]=useState("");
-  const [filter,setFilter]=useState({q:"",type:"",categoryId:""});
+  const [filter,setFilter]=useState({q:"",type:"",categoryId:"",featured:"false",kind:"",status:"PENDING"});
   const url=scope==="feed"?"/posts":scope==="queue"?"/moderation/queue":"/me/"+scope;
   const list=useData<Page<Entry>>(url+"?"+new URLSearchParams({...filter,page:String(page)}),actions.reload);
   useEffect(()=>{ if(list.value && page>1 && !list.value.items.length) setPage(page-1); },[list.value,page]);
   const update=(patch:Partial<typeof filter>)=>{setFilter({...filter,...patch});setPage(1);};
   return <>
-    {scope==="queue" && <button className={secondary+" self-start"} onClick={actions.refresh}>Làm mới hàng chờ</button>}
+    {scope==="queue" && <div className="grid gap-2 sm:grid-cols-3">
+      <select className={field} aria-label="Trạng thái" value={filter.status} onChange={e=>update({status:e.target.value})}>
+        {Object.entries(statuses).filter(([key])=>key!=="DRAFT").map(([key,text])=><option key={key} value={key}>{text}</option>)}
+      </select>
+      <select className={field} aria-label="Nội dung" value={filter.kind} onChange={e=>update({kind:e.target.value})}>
+        <option value="">Tất cả</option><option value="post">Bài viết</option><option value="comment">Bình luận</option>
+      </select>
+      <button className={secondary} onClick={actions.refresh}>Làm mới</button>
+    </div>}
+    {scope==="feed" && <div className="flex gap-2">
+      {["Mới nhất","Nổi bật"].map((label,i)=><button key={label} className={filter.featured===String(!!i)?primary:secondary}
+        aria-pressed={filter.featured===String(!!i)} onClick={()=>update({featured:String(!!i)})}>{label}</button>)}
+    </div>}
     {scope==="feed" && <form className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_auto_auto_auto]" onSubmit={event=>{
       event.preventDefault();update({q:query.trim()});
     }}>
@@ -263,13 +291,14 @@ function Feed({actions,scope,categories}:{actions:Actions;scope:string;categorie
     </form>}
     {!list.value ? <Notice error={list.error}/> : <>
       {!list.value.total && <div className={panel+" text-center"}>
-        <p>{scope==="queue"?"Không có nội dung chờ duyệt.":scope==="feed"?"Chưa có bài viết phù hợp.":"Chưa có nội dung ở đây."}</p>
+        <p>{scope==="queue"?"Không có nội dung phù hợp.":scope==="feed"?"Chưa có bài viết phù hợp.":"Chưa có nội dung ở đây."}</p>
         {scope==="feed" && <a href={"#"+actions.base+"/viet"} className="mt-3 inline-block text-primary underline">Chia sẻ một cuốn sách bạn thích</a>}
       </div>}
       {list.value.items.map(entry=><article key={entry.id+"-"+entry.version} className={panel+" space-y-4"}>
         <div className="flex items-center gap-2 text-sm font-medium text-[#71430e]">
           {entry.postId?"Bình luận":types[entry.type]}{entry.categoryId && " · "+categories.find(c=>c.id===entry.categoryId)?.name}
         </div>
+        {scope==="queue" && entry.submittedAt && <p className="text-sm">Gửi lúc {date(entry.submittedAt)} · Bản {entry.version}</p>}
         <Content entry={entry} actions={actions} full={scope==="queue"||scope==="comments"} privateView={scope!=="feed"&&scope!=="bookmarks"}/>
         {scope==="queue" ? <Decision entry={entry} actions={actions}/> : scope==="posts"||scope==="comments"
           ? <OwnerActions entry={entry} actions={actions}/> : <Interactions entry={entry} actions={actions}/>}
@@ -305,6 +334,8 @@ function Editor({db,actions,categories,entry,post,parent,initialBook,onSent}:{
   const [type,setType]=useState(entry?.type??(initialBook?"REVIEW":"REFLECTION"));
   const [ids,setIds]=useState(entry?.books.map(b=>b.id)??(initialBook?[initialBook]:[]));
   const [body,setBody]=useState(entry?.body??"");
+  const [title,setTitle]=useState(entry?.title??"");
+  const [hashtags,setHashtags]=useState(entry?.hashtags.join(" ")??"");
   const [dirty,setDirty]=useState(false);
   const [version,setVersion]=useState(entry?.version);
   const [savedId,setSavedId]=useState(entry?.id);
@@ -349,10 +380,11 @@ function Editor({db,actions,categories,entry,post,parent,initialBook,onSent}:{
         <label>Loại bài<select className={field} value={type} disabled={!!entry} onChange={e=>setType(e.target.value)}>
           {Object.entries(types).filter(([key])=>actions.staff||!["EVENT","ANNOUNCEMENT"].includes(key)).map(([key,label])=>
             <option key={key} value={key}>{label}</option>)}</select></label>
-        <label>Chuyên mục<select className={field} name="categoryId" defaultValue={entry?.categoryId??"reading"}>
-          {categories.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+        <label>Chuyên mục<select className={field} name="categoryId" defaultValue={entry?.categoryId??categories.find(c=>c.active)?.id??""}>
+          <option value="">Chọn chuyên mục</option>
+          {categories.filter(c=>c.active||c.id===entry?.categoryId).map(c=><option key={c.id} disabled={!c.active} value={c.id}>{c.name}{!c.active?" · Ngừng dùng":""}</option>)}</select></label>
       </div>
-      <label className="block">Tiêu đề<input name="title" className={field} maxLength={150} defaultValue={entry?.title}/></label>
+      <label className="block">Tiêu đề<input name="title" className={field} maxLength={150} value={title} onChange={e=>setTitle(e.target.value)}/></label>
       {type==="EVENT" && <div className="grid gap-3 sm:grid-cols-2">
         {["start","end"].map(key=><label key={key}>{key==="start"?"Bắt đầu":"Kết thúc"}
           <input type="datetime-local" name={key} className={field} defaultValue={
@@ -364,11 +396,17 @@ function Editor({db,actions,categories,entry,post,parent,initialBook,onSent}:{
       onChange={e=>setBody(e.target.value)} maxLength={comment?2000:20000} required={comment}/></label>
     <p className="text-sm text-on-surface-variant">{body.length} / {comment?2000:20000} ký tự
       {!comment && " · Gửi duyệt cần ít nhất 50 ký tự và tiêu đề từ 5 ký tự."}</p>
+    {!comment && <Assistant body={body} title={title} hashtags={hashtags} version={version??0}
+      apply={(task,value)=>{setDirty(true);
+        if(task==="TITLE") setTitle(value);
+        if(task==="HASHTAGS") setHashtags(value);
+        if(task==="SPELLING") setBody(value);
+      }}/>}
     <BookPicker db={db} ids={ids} setIds={next=>{setIds(next);setDirty(true);}} limit={comment?3:type==="REVIEW"?1:10}/>
-    {!comment && <label className="block">Hashtag<input className={field} name="hashtags" defaultValue={entry?.hashtags.join(" ")}
+    {!comment && <label className="block">Hashtag<input className={field} name="hashtags" value={hashtags} onChange={e=>setHashtags(e.target.value)}
       placeholder="#vanhoc #tinhban" /></label>}
     <label className="flex items-center gap-2"><input type="checkbox" name="spoiler" defaultChecked={entry?.spoiler}/>Có tiết lộ tình tiết</label>
-    <label className="flex items-start gap-2"><input type="checkbox" name="allowAiReuse" defaultChecked={entry?.allowAiReuse}/>
+    <label className="flex items-start gap-2"><input type="checkbox" name="allowAiReuse" defaultChecked={false}/>
       Cho phép dùng nội dung này để tổng hợp ý kiến và gợi ý sách bằng AI</label>
     <div className="flex flex-wrap gap-3">
       <button className={primary} disabled={actions.busy} value="send">{comment?"Gửi bình luận":"Gửi duyệt"}</button>
@@ -385,6 +423,21 @@ function Thread({id,actions,db}:{id:string;actions:Actions;db:Library}) {
   const post=useData<Entry>("/posts/"+id+(revealed?"/reveal":""),actions.reload);
   const comments=useData<Page<Entry>>(post.value&&!post.value.masked?"/posts/"+id+"/comments?page="+page+"&reveal="+revealed:"",actions.reload);
   const reply=useRef<HTMLDivElement>(null);
+  const prefs=useData<Preference>(actions.staff?"":"/me/preferences",actions.reload);
+  useEffect(()=>{
+    if(!prefs.value?.communityOptIn || !post.value || post.value.masked) return;
+    const controller=new AbortController();
+    let timer=0;
+    const start=()=>{
+      window.clearTimeout(timer);
+      if(document.visibilityState==="visible") timer=window.setTimeout(()=>{
+        if(document.visibilityState==="visible") void request("/community/posts/"+id+"/read","PUT",undefined,controller.signal).catch(()=>{});
+      },10000);
+    };
+    start();
+    document.addEventListener("visibilitychange",start);
+    return ()=>{controller.abort();window.clearTimeout(timer);document.removeEventListener("visibilitychange",start);};
+  },[id,post.value?.masked,prefs.value?.communityOptIn]);
   const reveal=(key:string)=>setOpened(prev=>prev.includes(key)?prev.filter(x=>x!==key):[...prev,key]);
   if(!post.value) return <Notice error={post.error}/>;
   const entry=post.value;
@@ -437,7 +490,8 @@ export function Community({path,user,db}:Props) {
   const [view,id]=route.slice(1);
   const edit=view==="sua"||view==="sua-binh-luan";
   const source=useData<Entry>(edit?"/me/"+(view==="sua"?"posts":"comments")+"/"+id:"");
-  const categories=useData<Category[]>("/categories");
+  const categories=useData<Category[]>("/categories",reload);
+  const [section,setSection]=useState("queue");
   const scope=path==="/thu-thu/kiem-duyet"?"queue":({ "cua-toi":"posts","binh-luan":"comments","da-luu":"bookmarks" } as Record<string,string>)[view]??"feed";
   async function run(method:string,url:string,body?:object) {
     if(pending.current) return;
@@ -445,6 +499,7 @@ export function Community({path,user,db}:Props) {
     try {
       const result=await request<Entry>("/community"+url,method,body);
       setReload(n=>n+1);
+      if(url==="/reports") setNotice("Đã gửi báo cáo cho thủ thư.");
       if(result?.status==="PENDING") setNotice("Nội dung đã được gửi cho thủ thư duyệt.");
       if(staff && (url.startsWith("/moderation/") || method==="DELETE" || url.endsWith("/submit") || url.endsWith("/withdraw")))
         window.dispatchEvent(new Event("community-queue"));
@@ -490,11 +545,161 @@ export function Community({path,user,db}:Props) {
     </nav>
     {error && <Notice error={error}/>}
     {notice && <p role="status" className="rounded-xl bg-secondary-container p-3 text-primary">{notice}</p>}
-    {!categories.value ? <Notice error={categories.error}/> : view==="bai" && id ? <Thread actions={actions} id={id} db={db}/>
+    {scope==="queue" && <div className="flex flex-wrap gap-2">
+      {[["queue","Nội dung"],["reports","Báo cáo"],["categories","Chuyên mục"]].map(([key,label])=>
+        <button key={key} className={section===key?primary:secondary} onClick={()=>setSection(key)}>{label}</button>)}
+    </div>}
+    {!categories.value ? <Notice error={categories.error}/> : scope==="queue" && section==="reports" ? <Reports actions={actions}/>
+      : scope==="queue" && section==="categories" ? <Categories categories={categories.value} actions={actions}/>
+      : view==="bai" && id ? <Thread actions={actions} id={id} db={db}/>
       : edit && !source.value ? <Notice error={source.error}/>
       : edit||view==="viet" ? <Editor db={db} actions={actions} categories={categories.value} entry={source.value}
           post={source.value?.postId} initialBook={new URLSearchParams(path.split("?")[1]).get("book")??undefined}/>
-      : <Feed actions={actions} scope={scope} categories={categories.value}/>}
+      : <Feed key={scope} actions={actions} scope={scope} categories={categories.value}/>}
     {scope==="feed" && !view && <CommunitySettings/>}
   </main>;
+}
+
+function PublishedReuse({entry,actions}:{entry:Entry;actions:Actions}) {
+  const url=(entry.postId?"/comments/":"/posts/")+entry.id;
+  const current=useData<Entry>(url+"/reveal",actions.reload);
+  return current.value?.allowAiReuse ? <button className="text-sm text-primary underline" disabled={actions.busy}
+    onClick={()=>actions.run("PUT",url+"/ai-reuse",{version:current.value?.version,enabled:false})}>
+    Thu hồi quyền AI của bản đã đăng
+  </button> : null;
+}
+
+const reasons:Record<string,string>={SPAM:"Spam",ABUSE:"Xúc phạm",PERSONAL_DATA:"Thông tin cá nhân",SPOILER:"Tiết lộ tình tiết",OTHER:"Khác"};
+
+function ReportForm({entry,actions}:{entry:Entry;actions:Actions}) {
+  const [open,setOpen]=useState(false);
+  const [reason,setReason]=useState("SPAM");
+  const [detail,setDetail]=useState("");
+  if(!open) return <button className="py-2 text-primary underline" onClick={()=>setOpen(true)}>Báo cáo</button>;
+  return <form className="w-full space-y-2" onSubmit={async e=>{
+    e.preventDefault();
+    const result=await actions.run("POST","/reports",{targetId:entry.id,targetType:entry.postId?"comment":"post",reason,detail});
+    if(result){setOpen(false);setDetail("");}
+  }}>
+    <label>Lý do<select className={field} value={reason} onChange={e=>setReason(e.target.value)}>
+      {Object.entries(reasons).map(([key,label])=><option key={key} value={key}>{label}</option>)}
+    </select></label>
+    <label>Mô tả<textarea className={field} value={detail} onChange={e=>setDetail(e.target.value)} maxLength={500} required={reason==="OTHER"}/></label>
+    <div className="flex gap-2"><button className={primary} disabled={actions.busy}>Gửi báo cáo</button>
+      <button className={secondary} type="button" onClick={()=>setOpen(false)}>Hủy</button></div>
+  </form>;
+}
+
+function History({entry,reload}:{entry:Entry;reload:number}) {
+  const [open,setOpen]=useState(false);
+  const url="/moderation/"+(entry.postId?"comment":"post")+"/"+entry.id;
+  const data=useData<{history:{version:number;actor:string;action:string;reason:string;decidedAt:string}[]}>(open?url:"",reload);
+  const labels:Record<string,string>={APPROVE:"Duyệt",REJECT:"Từ chối",HIDE:"Ẩn",RESTORE:"Khôi phục",FEATURE:"Chọn nổi bật",
+    UNFEATURE:"Bỏ nổi bật",ACTIONED:"Xử lý báo cáo",DISMISSED:"Bác báo cáo"};
+  return <details onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary className="cursor-pointer text-primary">Lịch sử xử lý</summary>
+    {open && (!data.value ? <Notice error={data.error}/> : <ol className="space-y-2 py-2 text-sm">
+      {!data.value.history.length && <li>Chưa có quyết định.</li>}
+      {data.value.history.map((item,index)=><li key={index} className="break-words">
+        {date(item.decidedAt)} · {item.actor} · {labels[item.action]} · Bản {item.version} {item.reason && " · "+item.reason}
+      </li>)}
+    </ol>)}
+  </details>;
+}
+
+type Report={id:string;entry:Entry;reason:string;detail:string;status:string;resolution:string};
+function Reports({actions}:{actions:Actions}) {
+  const [status,setStatus]=useState("OPEN");
+  const [page,setPage]=useState(1);
+  const data=useData<Page<Report>>("/moderation/reports?status="+status+"&page="+page,actions.reload);
+  useEffect(()=>{if(page>1 && data.value && !data.value.items.length) setPage(page-1);},[data.value,page]);
+  return <>
+    <select className={field} aria-label="Trạng thái báo cáo" value={status} onChange={e=>{setStatus(e.target.value);setPage(1);}}>
+      <option value="OPEN">Chờ xử lý</option><option value="ACTIONED">Đã xử lý</option><option value="DISMISSED">Đã bác</option>
+    </select>
+    {!data.value?<Notice error={data.error}/>:<>
+      {!data.value.total && <p>Không có báo cáo phù hợp.</p>}
+      {data.value.items.map(report=><article key={report.id} className={panel+" space-y-3"}>
+        <h2 className="font-semibold text-error">{reasons[report.reason]} · Bản {report.entry.version}</h2>
+        <p className="break-words">{report.detail}</p>
+        <Content entry={report.entry} actions={actions} full privateView/>
+        <History entry={report.entry} reload={actions.reload}/>
+        {report.status==="OPEN" && !report.entry.mine ? <form className="space-y-2" onSubmit={e=>{
+          e.preventDefault();
+          const action=(e.nativeEvent as SubmitEvent).submitter?.getAttribute("value");
+          void actions.run("POST","/moderation/report/"+report.id+"/decision",
+            {action,version:report.entry.version,reason:new FormData(e.currentTarget).get("reason")});
+        }}>
+          <label>Lý do xử lý<textarea name="reason" className={field} required maxLength={500}/></label>
+          <div className="flex flex-wrap gap-2">
+            <button value="DISMISSED" className={secondary} disabled={actions.busy}>Bác báo cáo</button>
+            <button value="ACTIONED" className={primary} disabled={actions.busy}>{report.entry.status==="HIDDEN"?"Xác nhận đã xử lý":"Ẩn và xử lý"}</button>
+          </div>
+        </form> : <p>{report.resolution||"Cần thủ thư khác xử lý nội dung của bạn."}</p>}
+      </article>)}
+      <Pager data={data.value} move={setPage}/>
+    </>}
+  </>;
+}
+
+function Categories({categories,actions}:{categories:Category[];actions:Actions}) {
+  return <div className={panel+" space-y-3"}>
+    <h2 className="text-xl font-semibold">Quản lý chuyên mục</h2>
+    {[...categories,null].map(category=><form key={category?.id??"new"} className="flex flex-wrap items-center gap-3" onSubmit={async e=>{
+      e.preventDefault();
+      const form=e.currentTarget;
+      const data=new FormData(form);
+      await actions.run(category?"PUT":"POST","/categories"+(category?"/"+category.id:""),
+        {name:data.get("name"),active:data.has("active")});
+      if(!category) form.reset();
+    }}>
+      <input className={field+" flex-1"} name="name" required maxLength={80} aria-label="Tên chuyên mục" placeholder={category?"Tên chuyên mục":"Tên chuyên mục mới"} defaultValue={category?.name}/>
+      <label className="flex items-center gap-2"><input type="checkbox" name="active" defaultChecked={category?.active??true}/>Hoạt động</label>
+      <button className={secondary} disabled={actions.busy}>{category?"Lưu":"Thêm"}</button>
+    </form>)}
+  </div>;
+}
+
+const tasks:Record<string,string>={SPELLING:"Chính tả",TITLE:"Tiêu đề",EXCERPT:"Đoạn giới thiệu",HASHTAGS:"Hashtag"};
+function Assistant({body,title,hashtags,version,apply}:{
+  body:string;title:string;hashtags:string;version:number;apply:(task:string,value:string)=>void
+}) {
+  const [result,setResult]=useState<{task:string;key:string;items:string[]}>();
+  const [error,setError]=useState("");
+  const [busy,setBusy]=useState(false);
+  const key=JSON.stringify([body,title,hashtags,version]);
+  const controller=useRef<AbortController|null>(null);
+  useEffect(()=>()=>controller.current?.abort(),[]);
+  async function suggest(task:string) {
+    setBusy(true);setError("");setResult(undefined);
+    controller.current=new AbortController();
+    const signal=AbortSignal.any([controller.current.signal,AbortSignal.timeout(8000)]);
+    try {
+      const data=await request<{version:number;suggestions:string[]}>("/community/assistant","POST",{task,text:body,version},signal);
+      if(data.version===version) setResult({task,key,items:data.suggestions});
+    } catch(e) {
+      if(!controller.current.signal.aborted) setError(message(e)+" Bạn vẫn có thể lưu bài.");
+    } finally {setBusy(false);}
+  }
+  return <section className="space-y-2 rounded-xl bg-surface-container-low p-3">
+    <h3 className="font-semibold text-primary">Trợ lý biên tập</h3>
+    <div className="flex flex-wrap gap-2">
+      {Object.entries(tasks).map(([task,label])=><button type="button" className={secondary} disabled={busy||!body.trim()}
+        key={task} onClick={()=>suggest(task)}>{label}</button>)}
+    </div>
+    {busy && <p role="status">Đang tạo đề xuất…</p>}
+    {error && <p role="alert">{error}</p>}
+    {result && (result.key!==key ? <p>Bản thảo đã thay đổi. Hãy tạo lại đề xuất.</p> : <div className="space-y-2">
+      <p className="text-sm">{tasks[result.task]} · Kiểm tra trước khi áp dụng</p>
+      {(result.task==="HASHTAGS"?[result.items.map(tag=>"#"+tag).join(" ")]:result.items).map(value=>
+        <div className="space-y-1 break-words" key={value}>
+          <p className="whitespace-pre-wrap">{value}</p>
+          {result.task==="EXCERPT" ? <button type="button" className={secondary} onClick={async ()=>{
+            try {await navigator.clipboard.writeText(value);setError("");}
+            catch {setError("Hãy chọn và sao chép đoạn giới thiệu thủ công.");}
+          }}>Sao chép</button>
+            : <button type="button" className={primary} onClick={()=>{apply(result.task,value);setResult(undefined);}}>Áp dụng</button>}
+        </div>)}
+    </div>)}
+  </section>;
 }

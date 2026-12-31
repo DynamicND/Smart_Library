@@ -179,4 +179,17 @@ class DiscoveryBoundaryTest extends LibraryFixture {
                 """;
         assertThat(discovery.summary("B1",request).summary()).isEqualTo("Phiêu lưu");
     }
+
+    @Test void assistantRedactsPrivateDataAndRejectsStaleResponses() {
+        var input=new vn.smartlibrary.ai.AiServiceClient.EditorInput("TITLE","Mẫu R1, 0987654321 và abc@example.org",2);
+        body="{\"version\":1,\"suggestions\":[\"Bản cũ\"]}";
+        rejects(503,()->discovery.assistant(request,input));
+        assertThat(payload).doesNotContain("R1","0987654321","abc@example.org");
+        body="{\"version\":2,\"suggestions\":[\"Bản mới\"]}";
+        assertThat(discovery.assistant(request,input).getBody().suggestions()).containsExactly("Bản mới");
+        body="{\"version\":2,\"suggestions\":[\"<b>HTML</b>\"]}";
+        rejects(503,()->discovery.assistant(request,input));
+        status=503;
+        rejects(503,()->discovery.assistant(request,input));
+    }
 }

@@ -1231,6 +1231,15 @@ export function CirculationView({
               className="rounded-lg border border-outline-variant px-3 py-2 font-label-sm text-label-sm text-on-surface-variant hover:bg-surface-container-low aria-pressed:bg-primary-fixed aria-pressed:text-on-primary-fixed-variant"
               data-filter="Sắp đến hạn"
               type="button"
+              onClick={() => setFilter("Sắp đến hạn")}
+              aria-pressed={filter === "Sắp đến hạn"}
+            >
+              Sắp đến hạn
+            </button>
+            <button
+              className="rounded-lg border border-outline-variant px-3 py-2 font-label-sm text-label-sm text-on-surface-variant hover:bg-surface-container-low aria-pressed:bg-primary-fixed aria-pressed:text-on-primary-fixed-variant"
+              data-filter="Đến hạn hôm nay"
+              type="button"
               onClick={() => setFilter("Đến hạn hôm nay")}
               aria-pressed={filter === "Đến hạn hôm nay"}
             >

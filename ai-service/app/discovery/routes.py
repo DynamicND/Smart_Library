@@ -208,3 +208,19 @@ def recommendations(payload: RecommendationsInput) -> Ranking:
     scored.sort(key=lambda item: (-item[0], item[1]))
     return Ranking(bookIds=[book_id for _, book_id in scored[:5]], method="embedding" if encoded is not None else "lexical")
 
+class EditorInput(BaseModel):
+    task: Literal["TITLE", "SPELLING", "EXCERPT", "HASHTAGS"]
+    text: str = Field(min_length=1, max_length=20000)
+    version: int = Field(ge=0)
+
+
+@router.post("/assistant")
+def assistant(payload: EditorInput):
+    from .writing import edit_text
+
+    text = payload.text.strip()
+    if not text:
+        raise HTTPException(422, "Empty draft")
+    suggestions = edit_text(payload.task, text)
+    return {"version": payload.version, "suggestions": suggestions}
+

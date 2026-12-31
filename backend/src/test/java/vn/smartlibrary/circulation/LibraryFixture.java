@@ -42,6 +42,7 @@ abstract class LibraryFixture {
             new JdbcTemplate(db).execute(sql);
             new JdbcTemplate(db).execute(new ClassPathResource("db/changelog/features.sql").getContentAsString(StandardCharsets.UTF_8));
             new JdbcTemplate(db).execute(new ClassPathResource("db/changelog/community.sql").getContentAsString(StandardCharsets.UTF_8));
+            new JdbcTemplate(db).execute(new ClassPathResource("db/changelog/moderation.sql").getContentAsString(StandardCharsets.UTF_8));
             return db;
         }
 

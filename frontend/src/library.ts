@@ -61,3 +61,6 @@ export function pageSlice<T>(rows: T[], page: number) {
 export function returnInfo(loan: Loan) {
   return [loan.returnCondition || "Chưa ghi nhận", loan.reason, loan.late ? "Trả trễ" : null].filter(Boolean).join(" · ");
 }
+export function matchesLoanFilter(loan: Loan, filter: string) {
+  return filter === "Tất cả" || (filter === "Đang mượn" ? opened(loan) : loanStatus(loan) === filter);
+}

@@ -42,8 +42,8 @@ public class CommunityController {
     public Page<Entry> posts(HttpServletRequest request,@RequestParam(defaultValue="") String q,
         @RequestParam(defaultValue="") String type,@RequestParam(defaultValue="") String categoryId,
         @RequestParam(defaultValue="") String bookId,@RequestParam(defaultValue="1") int page,
-        @RequestParam(defaultValue="10") int size) {
-        return service.posts(Accounts.signedIn(request),q,type,categoryId,bookId,page,size);
+        @RequestParam(defaultValue="10") int size,@RequestParam(defaultValue="false") boolean featured) {
+        return service.posts(Accounts.signedIn(request),q,type,categoryId,bookId,page,size,featured);
     }
     @GetMapping("/me/{scope:posts|comments|bookmarks}")
     public Page<Entry> personal(HttpServletRequest request,@PathVariable String scope,
@@ -52,8 +52,9 @@ public class CommunityController {
     }
     @GetMapping("/moderation/queue")
     public Page<Entry> queue(HttpServletRequest request,@RequestParam(defaultValue="1") int page,
-        @RequestParam(defaultValue="10") int size) {
-        return service.personal(Accounts.staff(request),"queue",page,size);
+        @RequestParam(defaultValue="10") int size,@RequestParam(defaultValue="PENDING") String status,
+        @RequestParam(defaultValue="") String kind) {
+        return service.queue(Accounts.staff(request),status,kind,page,size);
     }
     @GetMapping("/posts/{id}")
     public Entry post(HttpServletRequest request,@PathVariable String id) {
@@ -96,7 +97,8 @@ public class CommunityController {
         return service.submit(Accounts.signedIn(request),id,input.version(),action.equals("withdraw"));
     }
     @PostMapping(value="/moderation/{kind}/{id}/decision",headers="X-Library-Request")
-    public Entry decide(HttpServletRequest request,@PathVariable String id,@PathVariable String kind,@RequestBody Decision input) {
+    public Object decide(HttpServletRequest request,@PathVariable String id,@PathVariable String kind,@RequestBody Decision input) {
+        if("report".equals(kind)) return service.resolve(Accounts.staff(request),id,input.version(),input.action(),input.reason());
         return service.decide(Accounts.staff(request),id,comment(kind),input.version(),input.action(),input.reason(),input.spoiler());
     }
     @PutMapping(value="/{kind:posts|comments}/{id}/{action:like|bookmark|helpful}",headers="X-Library-Request")
@@ -131,5 +133,38 @@ public class CommunityController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteRating(HttpServletRequest request,@PathVariable String id) {
         service.removeRating(Accounts.signedIn(request),id);
+    }
+
+    @PostMapping(value="/categories",headers="X-Library-Request")
+    @ResponseStatus(HttpStatus.CREATED)
+    public void category(HttpServletRequest request,@RequestBody Category input) {
+        service.category(Accounts.staff(request),null,input);
+    }
+    @PutMapping(value="/categories/{id}",headers="X-Library-Request")
+    public void category(HttpServletRequest request,@PathVariable String id,@RequestBody Category input) {
+        service.category(Accounts.staff(request),id,input);
+    }
+    @PutMapping(value="/posts/{id}/featured",headers="X-Library-Request")
+    public void feature(HttpServletRequest request,@PathVariable String id,@RequestBody Toggle input) {
+        service.feature(Accounts.staff(request),id,enabled(input));
+    }
+    @PutMapping(value="/posts/{id}/read",headers="X-Library-Request")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void read(HttpServletRequest request,@PathVariable String id) {
+        service.read(Accounts.signedIn(request),id);
+    }
+    @PostMapping(value="/reports",headers="X-Library-Request")
+    @ResponseStatus(HttpStatus.CREATED)
+    public Report report(HttpServletRequest request,@RequestBody ReportInput input) {
+        return service.report(Accounts.signedIn(request),input);
+    }
+    @GetMapping("/moderation/reports")
+    public Page<ReportView> reports(HttpServletRequest request,@RequestParam(defaultValue="OPEN") String status,
+        @RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="10") int size) {
+        return service.reports(Accounts.staff(request),status,page,size);
+    }
+    @GetMapping("/moderation/{kind}/{id}")
+    public Moderation moderation(HttpServletRequest request,@PathVariable String kind,@PathVariable String id) {
+        return service.moderation(Accounts.staff(request),id,comment(kind));
     }
 }

@@ -68,5 +68,11 @@ public class AiServiceClient {
         }
         throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Dịch vụ AI tạm thời không phản hồi.");
     }
-}
 
+    public record EditorInput(String task,String text,Integer version) {}
+    public record Suggestions(Integer version,List<String> suggestions) {}
+
+    public Suggestions edit(EditorInput input) {
+        return post("/assistant",input,Suggestions.class);
+    }
+}

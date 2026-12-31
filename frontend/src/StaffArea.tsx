@@ -3,7 +3,7 @@ import { message, type Mutation } from "./api";
 import { CardsView, CirculationView, CounterView, InventoryView } from "./stitch/StaffViews";
 import { Dashboard } from "./stitch/Dashboard";
 import { StitchDialog as Drawer } from "./stitch/StitchDialog";
-import { available, borrowError, cardStatus, copiesOf, day, loanStatus, normalize, opened, returnInfo, renewError, shortDate, titleOf, type Copy, type Library } from "./library";
+import { available, borrowError, cardStatus, copiesOf, day, loanStatus, matchesLoanFilter, normalize, opened, returnInfo, renewError, shortDate, titleOf, type Copy, type Library } from "./library";
 
 type Props = { path: string; db: Library; mutate: Mutation; busy: boolean };
 type AreaProps = Omit<Props, "path">;
@@ -90,7 +90,7 @@ function Circulation({ db, mutate, busy }: AreaProps) {
   const [notice, setNotice] = useState<Notice>();
   const [selected, setSelected] = useState<string>();
   const loan = db.loans.find((item) => item.id === selected);
-  const rows = db.loans.filter((item) => (filter === "Tất cả" || (filter === "Đang mượn" ? opened(item) : loanStatus(item) === filter)) &&
+  const rows = db.loans.filter((item) => matchesLoanFilter(item, filter) &&
     normalize(item.id + " " + item.reader + " " + titleOf(db, item.copy)).includes(normalize(query)));
   return <>
     <CirculationView db={db} rows={rows} query={query} setQuery={setQuery} filter={filter} setFilter={setFilter}

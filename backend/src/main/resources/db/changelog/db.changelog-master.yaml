@@ -33,3 +33,10 @@ databaseChangeLog:
         - sqlFile:
             path: community.sql
             relativeToChangelogFile: true
+  - changeSet:
+      id: 0006-moderation
+      author: smart-library
+      changes:
+        - sqlFile:
+            path: moderation.sql
+            relativeToChangelogFile: true
